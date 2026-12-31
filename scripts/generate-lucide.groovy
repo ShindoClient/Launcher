@@ -1,118 +1,345 @@
 #!/usr/bin/env groovy
-// Installs the Lucide icon font into the project and generates the Kotlin mapping (Lucide.kt).
+// Installs or updates the Lucide icon font and generates the Kotlin mapping (Lucide.kt).
 //
-// Source of the font: the "lucide-static" npm package (https://www.npmjs.com/package/lucide-static),
-// which ships font/lucide.ttf, font/codepoints.json (icon name -> code point) and font/info.json (icons present in the font).
+// Source: the "lucide-font-<version>.zip" asset of the GitHub releases
+// (https://github.com/lucide-icons/lucide), which ships lucide.ttf,
+// codepoints.json (icon name -> code point) and info.json (icons present in the font).
 //
-// Usage (from the project root, needs Groovy, plus npm and tar when downloading):
-//   groovy scripts/generate-lucide.groovy                                  # latest lucide-static from npm
-//   groovy scripts/generate-lucide.groovy --version 1.62.0                 # a specific release
-//   groovy scripts/generate-lucide.groovy --lucide-dir path/to/package     # an already unpacked lucide-static
-//   groovy scripts/generate-lucide.groovy --package com.acme.app.ui.icons  # override the Kotlin package
+// Usage (from the project root, only needs Groovy):
+//   groovy scripts/generate-lucide.groovy
+//   groovy scripts/generate-lucide.groovy --check
+//   groovy scripts/generate-lucide.groovy --force
+//   groovy scripts/generate-lucide.groovy --version 1.87.0
+//   groovy scripts/generate-lucide.groovy --zip path/to.zip --version 1.87.0
+//   groovy scripts/generate-lucide.groovy --package com.acme.app.ui.icons
 //
 // Files written:
 //   src/main/resources/fonts/lucide.ttf
-//   src/main/resources/fonts/lucide-codepoints.json   (name -> code point, includes renamed/alias names, only icons that exist in the font)
-//   src/main/resources/licenses/lucide.txt            (ISC + MIT notices, must ship with the font)
-//   src/main/kotlin/<package>/Lucide.kt               (one typed constant per icon)
+//   src/main/resources/fonts/lucide-codepoints.json
+//   src/main/resources/licenses/lucide.txt
+//   src/main/kotlin/<package>/Lucide.kt
 
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.util.zip.ZipFile
+
+def REPOSITORY = 'https://github.com/lucide-icons/lucide'
+def RAW = 'https://raw.githubusercontent.com/lucide-icons/lucide'
+
+def fail = { String message ->
+    System.err.println(message)
+    System.exit(1)
+}
 
 def options = [:]
-for (int i = 0; i < args.length; i += 2) {
-    if (!args[i].startsWith('--') || i + 1 >= args.length) {
-        System.err.println("Unexpected argument: ${args[i]}")
-        System.exit(2)
+def flags = [] as Set
+
+for (int i = 0; i < args.length; i++) {
+    if (args[i] in ['--check', '--force']) {
+        flags << args[i]
+    } else if (args[i] in ['--version', '--zip', '--package'] && i + 1 < args.length) {
+        options[args[i]] = args[++i]
+    } else {
+        fail("Unexpected argument: ${args[i]}")
     }
-    options[args[i]] = args[i + 1]
 }
 
 def projectDir = new File('.').canonicalFile
 def gradleProperties = new File(projectDir, 'gradle.properties')
+
 if (!gradleProperties.exists()) {
-    System.err.println('Run this script from the project root (gradle.properties not found).')
-    System.exit(2)
+    fail('Run this script from the project root (gradle.properties not found).')
 }
+
+if (options['--zip'] && !options['--version']) {
+    fail('--zip also needs --version.')
+}
+
 def properties = new Properties()
 gradleProperties.withInputStream { properties.load(it) }
+
 def kotlinPackage = options['--package'] ?: "${properties.getProperty('app.group')}.ui.icons"
 
-def windows = System.getProperty('os.name').toLowerCase().contains('win')
-def shell = windows ? ['cmd', '/c'] : []
-def run = { List<String> command, File directory ->
-    def process = new ProcessBuilder(command).directory(directory).redirectErrorStream(true).start()
-    def output = process.inputStream.text
-    if (process.waitFor() != 0) {
-        throw new IllegalStateException("${command.join(' ')} failed:\n${output}")
+def resources = new File(projectDir, 'src/main/resources')
+def fontFile = new File(resources, 'fonts/lucide.ttf')
+def codePointsFile = new File(resources, 'fonts/lucide-codepoints.json')
+def licenseFile = new File(resources, 'licenses/lucide.txt')
+
+def kotlinFile = new File(
+    projectDir,
+    "src/main/kotlin/${kotlinPackage.replace('.', '/')}/Lucide.kt"
+)
+
+def open = { String url, boolean followRedirects ->
+    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection()
+    connection.instanceFollowRedirects = followRedirects
+    connection.connectTimeout = 15000
+    connection.readTimeout = 60000
+    connection.setRequestProperty('User-Agent', 'lucide')
+    connection
+}
+
+// Resolve the latest release without using the GitHub API.
+// releases/latest redirects to releases/tag/<version>.
+def latestVersion = {
+    def connection = open("${REPOSITORY}/releases/latest", false)
+
+    try {
+        def status = connection.responseCode
+        def location = connection.getHeaderField('Location')
+        def match = location =~ '/releases/tag/v?([0-9][^/?#]*)$'
+
+        if (!match.find()) {
+            fail("Could not find the latest release (HTTP ${status}, Location: ${location}).")
+        }
+
+        match.group(1)
+    } finally {
+        connection.disconnect()
     }
-    output
 }
 
-File packageDir
-if (options['--lucide-dir']) {
-    packageDir = new File(options['--lucide-dir']).canonicalFile
+def download = { String url, File target ->
+    def connection = open(url, true)
+
+    try {
+        if (connection.responseCode != 200) {
+            throw new IOException("HTTP ${connection.responseCode} for ${url}")
+        }
+
+        connection.inputStream.withStream { input ->
+            target.withOutputStream { output -> output << input }
+        }
+    } finally {
+        connection.disconnect()
+    }
+
+    target
+}
+
+def installedText = kotlinFile.exists() ? kotlinFile.getText('UTF-8') : ''
+
+def installedMatch = installedText =~ /const val VERSION = "([^"]+)"/
+def installed = installedMatch.find() ? installedMatch.group(1) : null
+
+def version = options['--version'] ?: latestVersion()
+
+def complete = [
+    fontFile,
+    codePointsFile,
+    licenseFile,
+    kotlinFile
+].every { it.exists() }
+
+def upToDate = installed == version && complete
+
+if (flags.contains('--check')) {
+    println(
+        upToDate
+            ? "Lucide ${version} is up to date."
+            : "Lucide update available: ${installed ?: 'not installed'} -> ${version}"
+    )
+    return
+}
+
+if (upToDate && !flags.contains('--force')) {
+    println "Lucide ${version} is already installed. Use --force to regenerate."
+    return
+}
+
+def temp = Files.createTempDirectory('lucide-static').toFile()
+temp.deleteOnExit()
+
+File zip
+
+if (options['--zip']) {
+    zip = new File(options['--zip']).canonicalFile
+
+    if (!zip.exists()) {
+        fail("Zip not found: ${zip}")
+    }
 } else {
-    def temp = Files.createTempDirectory('lucide-static').toFile()
-    def spec = "lucide-static@${options['--version'] ?: 'latest'}"
-    println "Downloading ${spec} from npm..."
-    def packed = run(shell + ['npm', 'pack', spec, '--silent'], temp)
-    def tarball = packed.readLines().findAll { it.trim().endsWith('.tgz') }.last().trim()
-    run(shell + ['tar', '-xzf', tarball], temp)
-    packageDir = new File(temp, 'package')
+    println "Downloading Lucide ${version}..."
+
+    try {
+        zip = download(
+            "${REPOSITORY}/releases/download/${version}/lucide-font-${version}.zip",
+            new File(temp, 'lucide-font.zip')
+        )
+    } catch (IOException e) {
+        fail(
+            "Download failed: ${e.message}\n" +
+                "A brand new release may not have its assets uploaded yet."
+        )
+    }
 }
 
-def fontDir = new File(packageDir, 'font')
-def required = [new File(fontDir, 'lucide.ttf'), new File(fontDir, 'codepoints.json'), new File(fontDir, 'info.json'),
-                new File(packageDir, 'package.json'), new File(packageDir, 'LICENSE')]
-required.findAll { !it.exists() }.each { throw new IllegalStateException("Missing ${it} in the lucide-static package") }
+// Extract only the expected files.
+// ZIP entry paths are never trusted.
+def extracted = [:]
 
+new ZipFile(zip).withCloseable { archive ->
+    ['lucide.ttf', 'codepoints.json', 'info.json'].each { name ->
+        def entry = archive.entries().toList().find {
+            !it.directory && it.name.tokenize('/').last() == name
+        }
+
+        if (entry == null) {
+            throw new IllegalStateException("Missing ${name} in ${zip.name}")
+        }
+
+        def target = new File(temp, name)
+
+        archive.getInputStream(entry).withStream { input ->
+            target.withOutputStream { output -> output << input }
+        }
+
+        extracted[name] = target
+    }
+}
+
+// Download the license.
+// Keep the existing license if GitHub temporarily fails.
+def license = new File(temp, 'LICENSE')
+
+try {
+    download("${RAW}/${version}/LICENSE", license)
+} catch (IOException e) {
+    if (!licenseFile.exists()) {
+        fail("Could not download the license: ${e.message}")
+    }
+
+    println "Warning: could not download the license, keeping the current one (${e.message})."
+    license = null
+}
+
+// Resolve the available glyphs.
 def json = new JsonSlurper()
-Map<String, Integer> allCodePoints = json.parse(new File(fontDir, 'codepoints.json')) as Map<String, Integer>
-Set<String> inFont = (json.parse(new File(fontDir, 'info.json')) as Map<String, Object>).keySet()
+
+Map<String, Integer> allCodePoints =
+    json.parse(extracted['codepoints.json'], 'UTF-8') as Map<String, Integer>
+
+Set<String> inFont =
+    (json.parse(extracted['info.json'], 'UTF-8') as Map<String, Object>).keySet()
+
 def codePoints = new TreeMap<String, Integer>()
-inFont.each { name ->
-    if (!allCodePoints.containsKey(name)) throw new IllegalStateException("info.json lists '${name}' but codepoints.json does not")
+
+inFont.each { String name ->
+    if (!allCodePoints.containsKey(name)) {
+        throw new IllegalStateException(
+            "info.json lists '${name}' but codepoints.json does not"
+        )
+    }
+
     codePoints[name] = allCodePoints[name]
 }
-def skipped = allCodePoints.keySet().findAll { !inFont.contains(it) }.sort()
-def version = json.parse(new File(packageDir, 'package.json')).version
 
-def pascal = { String name -> name.split('-').collect { it.capitalize() }.join('') }
+def skipped = allCodePoints.keySet()
+    .findAll { !inFont.contains(it) }
+    .sort()
+
+// Generate Kotlin constant names.
+def pascal = { String name ->
+    name.split('-').collect { it.capitalize() }.join('')
+}
+
 def constants = new TreeMap<String, Integer>()
+
 codePoints.keySet().sort().each { name ->
     def codePoint = codePoints[name]
     def constant = pascal(name)
-    if (!Character.isLetter(constant.charAt(0))) throw new IllegalStateException("Kotlin name ${constant} does not start with a letter")
+
+    if (!Character.isLetter(constant.charAt(0))) {
+        throw new IllegalStateException(
+            "Kotlin name ${constant} does not start with a letter"
+        )
+    }
+
     if (constants.containsKey(constant)) {
-        if (constants[constant] != codePoint) throw new IllegalStateException("'${name}' and another icon map to ${constant} with different glyphs")
+        if (constants[constant] != codePoint) {
+            throw new IllegalStateException(
+                "'${name}' and another icon map to ${constant} with different glyphs"
+            )
+        }
+
         return
     }
+
     constants[constant] = codePoint
 }
 
-def resources = new File(projectDir, 'src/main/resources')
-new File(resources, 'fonts').mkdirs()
-new File(resources, 'licenses').mkdirs()
-Files.copy(new File(fontDir, 'lucide.ttf').toPath(), new File(resources, 'fonts/lucide.ttf').toPath(), StandardCopyOption.REPLACE_EXISTING)
-new File(resources, 'fonts/lucide-codepoints.json').text = JsonOutput.toJson(codePoints) + '\n'
-Files.copy(new File(packageDir, 'LICENSE').toPath(), new File(resources, 'licenses/lucide.txt').toPath(), StandardCopyOption.REPLACE_EXISTING)
-
-def kotlinDir = new File(projectDir, "src/main/kotlin/${kotlinPackage.replace('.', '/')}")
-kotlinDir.mkdirs()
+// Generate Lucide.kt.
 def kotlin = new StringBuilder()
+
 kotlin << "package ${kotlinPackage}\n\n"
 kotlin << "object Lucide {\n"
 kotlin << "    const val VERSION = \"${version}\"\n\n"
+
 constants.each { constant, codePoint ->
     kotlin << "    val ${constant} = LucideGlyph(${String.format('0x%04X', codePoint)})\n"
 }
-kotlin << "}\n"
-new File(kotlinDir, 'Lucide.kt').text = kotlin.toString()
 
-println "Lucide ${version}: ${constants.size()} Kotlin constants from ${codePoints.size()} names (${new HashSet(codePoints.values()).size()} distinct glyphs)"
+kotlin << "}\n"
+
+// Everything is downloaded and validated at this point.
+// Only now modify the project files.
+[
+    fontFile,
+    codePointsFile,
+    licenseFile,
+    kotlinFile
+].each {
+    it.parentFile.mkdirs()
+}
+
+fontFile.bytes = extracted['lucide.ttf'].bytes
+
+codePointsFile.setText(
+    JsonOutput.toJson(codePoints) + '\n',
+    'UTF-8'
+)
+
+if (license != null) {
+    licenseFile.bytes = license.bytes
+}
+
+kotlinFile.setText(kotlin.toString(), 'UTF-8')
+
+// Compare with the previously installed constants.
+def previous = (installedText =~ /val (\w+)\b/)
+    .collect { it[1] }
+    .findAll { it != 'VERSION' } as Set
+
+println(
+    "Lucide ${installed ?: '(none)'} -> ${version}: " +
+        "${constants.size()} Kotlin constants from ${codePoints.size()} names " +
+        "(${new HashSet(codePoints.values()).size()} distinct glyphs)"
+)
+
 println "Kotlin package: ${kotlinPackage}"
-if (skipped) println "Skipped ${skipped.size()} names listed in codepoints.json but missing from the font: ${skipped.join(', ')}"
+
+if (previous) {
+    def added = constants.keySet().findAll {
+        !previous.contains(it)
+    }
+
+    def removed = previous.findAll {
+        !constants.containsKey(it)
+    }.sort()
+
+    println "Added ${added.size()}${added ? ': ' + added.join(', ') : ''}"
+
+    println(
+        "Removed ${removed.size()}" +
+            "${removed ? ' (references to these will no longer compile): ' + removed.join(', ') : ''}"
+    )
+}
+
+if (skipped) {
+    println(
+        "Skipped ${skipped.size()} names listed in codepoints.json " +
+            "but missing from the font: ${skipped.join(', ')}"
+    )
+}

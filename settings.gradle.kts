@@ -1,4 +1,4 @@
-rootProject.name = "kotlin-desktop-template"
+rootProject.name = "Launcher"
 
 pluginManagement {
     repositories {

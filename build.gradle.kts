@@ -5,9 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose)
-
-    // Compose Hot Reload: edit a composable and see it update in the running window without restarting.
-    // alias(libs.plugins.compose.hot.reload)
+    alias(libs.plugins.compose.hot.reload)
 
     // Static analysis (configure rules in config/detekt.yml): ./gradlew detekt
     // alias(libs.plugins.detekt)
@@ -27,77 +25,27 @@ kotlin {
 
 dependencies {
     implementation(compose.desktop.currentOs)
-    implementation(compose.runtime)
-    implementation(compose.foundation)
-    implementation(compose.ui)
-    implementation(compose.components.resources)
+    implementation(libs.compose.runtime)
+    implementation(libs.foundation)
+    implementation(libs.ui)
+    implementation(libs.components.resources)
 
     implementation(libs.bundles.kotlinx)
     implementation(libs.kotlin.logging)
     runtimeOnly(libs.logback.classic)
 
-    // ---------------------------------------------------------------------------------------------
-    // Optional libraries. Uncomment the line you need, the catalog entries already exist.
-    // ---------------------------------------------------------------------------------------------
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.logging)
+    implementation(libs.kotlinx.datetime)
 
-    // OkHttp: the de-facto HTTP client for the JVM. HTTP/2, connection pooling, interceptors, WebSockets,
-    // caching and sensible timeouts. Use it directly for simple REST calls and downloads.
-    // implementation(libs.okhttp)
-    // implementation(libs.okhttp.logging)   // interceptor that logs requests/responses, great while debugging
-
-    // Ktor client: Kotlin-first HTTP client built on coroutines with plugins (JSON content negotiation,
-    // logging, retries, auth). Runs on top of the OkHttp engine here. Pick Ktor OR plain OkHttp, not both.
-    // implementation(libs.bundles.ktor.client)
-
-    // kotlinx-datetime: multiplatform date/time API (Instant, LocalDate, TimeZone) with Kotlin-friendly types.
-    // implementation(libs.kotlinx.datetime)
-
-    // Koin: lightweight dependency injection with a Kotlin DSL, no code generation. koin-compose adds
-    // koinInject() / KoinApplication for composables.
-    // implementation(libs.bundles.koin)
-
-    // Coil 3: async image loading for Compose (URLs, files, caching, SVG via extra modules).
-    // implementation(libs.bundles.coil)
-
-    // Okio / kotlinx-io: fast, ergonomic file and stream I/O (buffers, hashing, gzip, FileSystem abstraction).
-    // implementation(libs.okio)
-    // implementation(libs.kotlinx.io.core)
-
-    // Clikt: command line argument parsing for when the app also needs to run from a terminal.
-    // implementation(libs.clikt)
-
-    // JNA: call native OS libraries (Win32, macOS frameworks, libc) from Kotlin without writing JNI.
-    // Useful for DWM effects, taskbar integration, registry access and so on.
-    // implementation(libs.jna)
-    // implementation(libs.jna.platform)   // ready-made Win32 / macOS / X11 mappings
-
-    // directories-jvm: correct per-OS config, cache and data folders (%APPDATA%, ~/Library, XDG).
-    // implementation(libs.directories)
-
-    // Local database: SQLite through JDBC, with Exposed as a Kotlin SQL DSL / DAO layer on top.
-    // implementation(libs.sqlite.jdbc)
-    // implementation(libs.bundles.exposed)
-
-    // Arrow: functional building blocks (typed errors with Either/Raise, Option, resilience helpers).
-    // implementation(libs.arrow.core)
-
-    // Material 3 components and extended icons, if you would rather not build your own components.
-    // implementation(compose.material3)
-    // implementation(compose.materialIconsExtended)
+    implementation(libs.okio)
+    implementation(libs.kotlinx.io.core)
+    implementation(libs.directories)
 
     testImplementation(libs.kotlin.test.junit5)
     testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly(platform(libs.junit.bom))
     testRuntimeOnly(libs.junit.platform.launcher)
-
-    // MockK: mocking library designed for Kotlin (final classes, coroutines, extension functions).
-    // testImplementation(libs.mockk)
-
-    // Turbine: small testing helper for kotlinx.coroutines Flow / StateFlow emissions.
-    // testImplementation(libs.turbine)
-
-    // Compose UI tests on desktop (JUnit4 rule based): createComposeRule()
-    // testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 compose.resources {
